@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { motion } from 'framer-motion'
 import {
   Download,
   Eraser,
@@ -15,8 +14,8 @@ import {
   Printer,
   RotateCcw,
   Ruler,
-  Save,
-  Sigma,
+  CircleDot,
+  SeparatorVertical,
   Square,
   Trash2,
   TriangleRight,
@@ -26,6 +25,7 @@ import {
   ZoomIn,
   ZoomOut,
   Rows3,
+  ChevronDown,
 } from 'lucide-react'
 import * as pdfjsLib from 'pdfjs-dist'
 import Instruments from './Instruments'
@@ -56,14 +56,14 @@ const tools: Array<{ id: Tool; name: string; hint: string; icon: typeof MousePoi
   { id: 'select', name: 'Sélection', hint: 'Déplacer et inspecter', icon: MousePointer2 },
   { id: 'line', name: 'Droite', hint: 'Construire une droite infinie', icon: Minus },
   { id: 'segment', name: 'Segment', hint: 'Tracer un segment entre deux points', icon: Minus },
-  { id: 'midpoint', name: 'Milieu', hint: 'Trouver le milieu d\'un segment', icon: Sigma },
+  { id: 'midpoint', name: 'Milieu', hint: 'Trouver le milieu d\'un segment', icon: SeparatorVertical },
   { id: 'parallel', name: 'Parallèle', hint: 'Droite parallèle à une droite passant par un point', icon: Rows3 },
   { id: 'perpendicular', name: 'Perpendiculaire', hint: 'Droite perpendiculaire à une droite passant par un point', icon: CornerDownRight },
   { id: 'ruler', name: 'Latte', hint: 'Tracer une droite mesurée', icon: Ruler },
   { id: 'compass', name: 'Vrai compas', hint: 'Tracer un arc de cercle ou un cercle', icon: PenLine },
   { id: 'setSquare', name: 'Équerre', hint: 'Créer angle droit / triangle', icon: TriangleRight },
   { id: 'protractor', name: 'Rapporteur', hint: 'Mesurer et construire un angle', icon: Gauge },
-  { id: 'point', name: 'Point', hint: 'Marquer un point', icon: Sigma },
+  { id: 'point', name: 'Point', hint: 'Marquer un point', icon: CircleDot },
   { id: 'polygon', name: 'Polygone', hint: 'Relier des points pour tracer un polygone', icon: Pentagon },
   { id: 'text', name: 'Texte', hint: 'Annoter la figure', icon: Type },
   { id: 'eraser', name: 'Gomme', hint: 'Supprimer un objet', icon: Eraser },
@@ -512,6 +512,8 @@ function App() {
   const [polygonPoints, setPolygonPoints] = useState<Array<{ x: number; y: number }>>([])
   const [pendingTextPos, setPendingTextPos] = useState<{ x: number; y: number } | null>(null)
   const [textDraft, setTextDraft] = useState('')
+  const [openMenu, setOpenMenu] = useState<string | null>(null)
+  const navRef = useRef<HTMLElement>(null)
 
   const pointLabel = useMemo(() => String.fromCharCode(65 + shapes.filter((s) => s.type === 'point' && s.label).length), [shapes])
 
@@ -611,8 +613,11 @@ function App() {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')!
-    canvas.width = stage.width
-    canvas.height = stage.height
+    // Résolution adaptée au zoom (traits nets quand la page est agrandie)
+    const res = Math.min(3, Math.max(1, zoom * (window.devicePixelRatio || 1)))
+    canvas.width = Math.round(stage.width * res)
+    canvas.height = Math.round(stage.height * res)
+    ctx.setTransform(res, 0, 0, res, 0, 0)
     ctx.clearRect(0, 0, stage.width, stage.height)
     ctx.fillStyle = '#ffffff'
     ctx.fillRect(0, 0, stage.width, stage.height)
@@ -682,7 +687,7 @@ function App() {
         setMessage(`Erreur d'affichage : ${err?.message ?? String(err)}`)
       }
     }
-  }, [bg, color, compassPointer, constructionBaseId, dragStart, pdfWords, polygonPoints, preview, pxPerCm, readerBox, selectedId, selectedWordIds, shapes, showGrid, stage, strokeWidth, tool, toolPointer])
+  }, [bg, color, compassPointer, constructionBaseId, dragStart, pdfWords, polygonPoints, preview, pxPerCm, readerBox, selectedId, selectedWordIds, shapes, showGrid, stage, strokeWidth, tool, toolPointer, zoom])
 
   useEffect(() => {
     redraw()
@@ -709,6 +714,29 @@ function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [tool])
+
+  // Page à la largeur de l'écran (au départ et à chaque nouveau PDF)
+  const fitWidth = useCallback(() => {
+    const box = scrollRef.current
+    if (!box) return
+    setZoom(Math.max(0.35, Math.min(2.5, +((box.clientWidth - 40) / stage.width).toFixed(2))))
+  }, [stage.width])
+
+  useEffect(() => {
+    fitWidth()
+    window.addEventListener('resize', fitWidth)
+    return () => window.removeEventListener('resize', fitWidth)
+  }, [fitWidth])
+
+  // Fermer les menus en cliquant ailleurs ou avec Échap
+  useEffect(() => {
+    if (!openMenu) return
+    const onDown = (e: PointerEvent) => { if (!navRef.current?.contains(e.target as Node)) setOpenMenu(null) }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpenMenu(null) }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [openMenu])
 
   // Pose l'instrument au milieu de la partie visible de la page
   const showInstrument = (kind: InstrumentKind) => {
@@ -1105,265 +1133,270 @@ function App() {
     win.document.close()
   }
 
+  const currentTool = tools.find((t) => t.id === tool)
+  const ToolIcon = currentTool?.icon ?? MousePointer2
+  const toolHelp: Record<Tool, string> = {
+    reader: 'Cliquez un mot, ou glissez autour d\'une phrase : l\'application la lit à voix haute.',
+    select: 'Cliquez un objet pour le choisir, glissez-le pour le déplacer.',
+    line: 'Glissez pour donner la direction : la droite est prolongée sur toute la page.',
+    segment: 'Cliquez sur le premier point et glissez jusqu\'au deuxième point.',
+    midpoint: 'Cliquez sur un segment pour marquer son milieu.',
+    parallel: '1) Cliquez une droite.  2) Cliquez le point par lequel passe la parallèle.',
+    perpendicular: '1) Cliquez une droite.  2) Cliquez le point par lequel passe la perpendiculaire.',
+    ruler: 'Glissez la latte pour la déplacer, ou glissez sur la page pour tracer un segment mesuré.',
+    compass: compassMode === 'arc'
+      ? 'Cliquez la pointe sèche, ouvrez jusqu\'à la mine, relâchez ; puis glissez le crayon bleu pour tracer l\'arc.'
+      : 'Cliquez la pointe sèche, ouvrez jusqu\'à la mine, relâchez : le cercle est tracé.',
+    setSquare: 'Glissez l\'équerre pour la déplacer, rond bleu (ou ←/→) pour la tourner. Pour tracer le long, choisissez Segment.',
+    protractor: 'Posez le centre sur le sommet, puis réglez l\'angle avec le rond orange ou dans la barre.',
+    point: 'Cliquez sur la page pour marquer un point.',
+    polygon: 'Cliquez les sommets un à un ; cliquez le premier point pour fermer le polygone.',
+    text: 'Cliquez sur la page à l\'endroit du texte, puis tapez-le.',
+    eraser: 'Cliquez un objet pour l\'effacer.',
+  }
+  const drawTools: Tool[] = ['point', 'segment', 'line', 'polygon', 'midpoint', 'parallel', 'perpendicular', 'text']
+  const instrumentTools: Tool[] = ['ruler', 'setSquare', 'protractor', 'compass']
+  const pick = (next: Tool) => { chooseTool(next); setOpenMenu(null) }
+  const toolItem = (id: Tool) => {
+    const item = tools.find((t) => t.id === id)!
+    const Icon = item.icon
+    return (
+      <button key={id} role="menuitem" onClick={() => pick(id)}
+        className={`flex w-full items-start gap-3 rounded-xl px-3 py-2 text-left transition ${tool === id ? 'bg-blue-600 text-white' : 'text-slate-800 hover:bg-slate-100'}`}>
+        <Icon className="mt-0.5 h-5 w-5 shrink-0" />
+        <span><span className="block font-bold">{item.name}</span><span className={`block text-xs ${tool === id ? 'text-blue-100' : 'text-slate-500'}`}>{item.hint}</span></span>
+      </button>
+    )
+  }
+  const anyInstrument = !!(instruments.ruler || instruments.setSquare || instruments.protractor)
+
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100">
-      <section className="border-b border-white/10 bg-[radial-gradient(circle_at_top_left,#2563eb55,transparent_34%),linear-gradient(135deg,#020617,#0f172a_55%,#111827)]">
-        <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-            <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }}>
-              <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-blue-300/25 bg-blue-400/10 px-3 py-1 text-sm text-blue-100">
-                <Square className="h-4 w-4" /> Atelier PDF de géométrie
-              </div>
-              <h1 className="text-3xl font-black tracking-tight sm:text-5xl">Construire des figures directement sur un PDF</h1>
-              <p className="mt-3 max-w-3xl text-base text-slate-300 sm:text-lg">
-                Lecture à voix haute pour élèves dyslexiques, droites, parallèles, perpendiculaires, vrai compas, latte graduée, équerre et rapporteur.
-              </p>
-            </motion.div>
-            <div className="grid grid-cols-2 gap-3 sm:flex">
-              <button onClick={() => fileRef.current?.click()} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-blue-500 px-5 py-3 font-bold text-white shadow-lg shadow-blue-900/40 transition hover:bg-blue-400">
-                <FileUp className="h-5 w-5" /> Importer PDF
-              </button>
-              <button onClick={printPdf} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-5 py-3 font-bold text-white shadow-lg shadow-emerald-900/30 transition hover:bg-emerald-400">
-                <Printer className="h-5 w-5" /> Imprimer PDF
-              </button>
-              <input ref={fileRef} type="file" accept="application/pdf" className="hidden" onChange={(e) => e.target.files?.[0] && openPdf(e.target.files[0])} />
-            </div>
-          </div>
-        </div>
-      </section>
+    <main className="flex h-screen flex-col overflow-hidden bg-slate-200 text-slate-900">
+      <nav ref={navRef} className="relative z-40 flex flex-wrap items-center gap-1 bg-slate-900 px-2 py-1.5 text-white shadow-lg">
+        <span className="mr-2 hidden items-center gap-2 px-1 font-black 2xl:inline-flex"><Square className="h-5 w-5 text-blue-400" /> Atelier géométrie</span>
 
-      <section className="mx-auto grid max-w-7xl gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[300px_1fr] lg:px-8">
-        <aside className="space-y-4">
-          <div className="rounded-3xl border border-white/10 bg-white/[0.06] p-4 shadow-2xl shadow-black/20 backdrop-blur">
-            <h2 className="mb-3 font-black text-white">Instruments</h2>
-            <select 
-              value={tool} 
-              onChange={(e) => { chooseTool(e.target.value as Tool); e.target.blur() }}
-              className="w-full rounded-2xl border border-white/10 bg-slate-900/70 p-3 text-slate-300 hover:bg-slate-800 focus:border-blue-300 focus:outline-none"
-            >
-              {tools.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-            <p className="mt-2 text-xs text-slate-400">{tools.find((t) => t.id === tool)?.hint}</p>
-            {tool === 'point' && (
-              <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-semibold text-slate-300">
-                <input type="checkbox" checked={namePoints} onChange={(e) => setNamePoints(e.target.checked)} className="h-4 w-4 accent-blue-500" />
-                Nommer les points (A, B, C…)
-              </label>
-            )}
-            {tool === 'compass' && (
-              <div className="mt-3 grid grid-cols-2 gap-2">
-                {([['arc', 'Arc de cercle'], ['circle', 'Cercle complet']] as const).map(([mode, name]) => (
-                  <button key={mode} aria-pressed={compassMode === mode} onClick={() => setCompassMode(mode)} className={`rounded-xl px-2 py-2 text-sm font-bold ${compassMode === mode ? 'bg-blue-500 text-white' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'}`}>{name}</button>
-                ))}
-              </div>
-            )}
-            <p className="mb-2 mt-4 text-sm font-semibold text-slate-300">Afficher sur la page</p>
-            <div className="grid grid-cols-3 gap-2">
-              {([['ruler', Ruler], ['setSquare', TriangleRight], ['protractor', Gauge]] as const).map(([kind, Icon]) => (
-                <button
-                  key={kind}
-                  aria-pressed={!!instruments[kind]}
-                  onClick={() => (instruments[kind] ? hideInstrument(kind) : showInstrument(kind))}
-                  className={`rounded-xl px-1 py-2 text-xs font-bold transition ${instruments[kind] ? 'bg-sky-500 text-white' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'}`}
-                >
-                  <Icon className="mx-auto mb-1 h-5 w-5" />{tools.find((t) => t.id === kind)?.name}
-                </button>
-              ))}
-            </div>
-          </div>
+        <NavMenu id="file" label="Fichier" icon={FileUp} openMenu={openMenu} setOpenMenu={setOpenMenu}>
+          <MenuButton icon={FileUp} onClick={() => { setOpenMenu(null); fileRef.current?.click() }}>Ouvrir un PDF</MenuButton>
+          <MenuButton icon={Printer} onClick={() => { setOpenMenu(null); printPdf() }}>Imprimer / enregistrer en PDF</MenuButton>
+          <MenuButton icon={Download} onClick={() => { setOpenMenu(null); exportImage() }}>Télécharger l'image (PNG)</MenuButton>
+        </NavMenu>
 
-          <div className="rounded-3xl border border-white/10 bg-white/[0.06] p-4 shadow-2xl shadow-black/20 backdrop-blur">
-            <h2 className="mb-3 font-black text-white">Réglages</h2>
-            <label className="text-sm font-semibold text-slate-300">Couleur</label>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {colors.map((c) => <button key={c} onClick={() => setColor(c)} className={`h-9 w-9 rounded-full border-2 ${color === c ? 'border-white' : 'border-transparent'}`} style={{ background: c }} aria-label={c} />)}
-            </div>
-            <label className="mt-4 block text-sm font-semibold text-slate-300">Épaisseur : {strokeWidth}px</label>
-            <input type="range" min="1" max="9" value={strokeWidth} onChange={(e) => setStrokeWidth(Number(e.target.value))} className="mt-2 w-full accent-blue-500" />
-            <label className="mt-4 block text-sm font-semibold text-slate-300">Échelle : {pxPerCm}px = 1 cm</label>
-            <input type="range" min="20" max="70" value={pxPerCm} onChange={(e) => setPxPerCm(Number(e.target.value))} className="mt-2 w-full accent-blue-500" />
-            <div className="mt-4 rounded-2xl border border-blue-300/20 bg-blue-500/10 p-3">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <label className="text-sm font-bold text-blue-100">Ouverture du vrai compas</label>
-                <span className="rounded-full bg-slate-950 px-2 py-1 text-xs font-black text-blue-200">{compassOpeningCm.toFixed(1)} cm</span>
-              </div>
-              <input type="range" min="0.5" max="12" step="0.1" value={compassOpeningCm} onChange={(e) => setCompassOpeningCm(Number(e.target.value))} className="w-full accent-blue-400" />
-              <button onClick={() => setUseFixedCompass((v) => !v)} className={`mt-3 w-full rounded-xl px-3 py-2 text-sm font-black transition ${useFixedCompass ? 'bg-blue-500 text-white' : 'bg-slate-900 text-slate-300 hover:bg-slate-800'}`}>
-                {useFixedCompass ? 'Ouverture verrouillée' : 'Ouverture libre au glisser'}
-              </button>
-              <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                Mode compas : posez la pointe sèche au centre, ouvrez les branches vers la mine, puis relâchez. En mode Arc, glissez ensuite le crayon bleu pour tracer.
-              </p>
-            </div>
-            <div className="mt-4 rounded-2xl border border-amber-300/20 bg-amber-500/10 p-3">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <label className="text-sm font-bold text-amber-100">Angle du rapporteur</label>
-                <span className="rounded-full bg-slate-950 px-2 py-1 text-xs font-black text-amber-200">{protractorAngle}°</span>
-              </div>
-              <input type="range" min="0" max="180" step="1" value={protractorAngle} onChange={(e) => setProtractorAngle(Number(e.target.value))} className="w-full accent-amber-400" />
-              <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                Les instruments affichés sur la page se déplacent en les glissant, se tournent avec le rond bleu et se ferment avec la croix rouge. Ils ne sont pas imprimés.
-              </p>
-            </div>
-            <div className="mt-4 rounded-2xl border border-emerald-300/20 bg-emerald-500/10 p-3">
-              <label className="text-sm font-bold text-emerald-100">Constructions guidées</label>
-              <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                Pour une parallèle ou une perpendiculaire : créez/choisissez une droite, puis cliquez le point de passage. La nouvelle droite est automatiquement prolongée.
-              </p>
-              {constructionBaseId && <button onClick={() => { setConstructionBaseId(null); setSelectedId(null); setPreview(null) }} className="mt-3 w-full rounded-xl bg-slate-900 px-3 py-2 text-sm font-black text-emerald-200 hover:bg-slate-800">Annuler la droite de base</button>}
-            </div>
-            <div className="mt-4 rounded-2xl border border-yellow-300/20 bg-yellow-500/10 p-3">
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <label className="text-sm font-bold text-yellow-100">Lecture adaptée dyslexie</label>
-                <span className="rounded-full bg-slate-950 px-2 py-1 text-xs font-black text-yellow-200">{readerMode}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button onClick={() => setReaderMode('mot')} className={`rounded-xl px-3 py-2 text-sm font-black ${readerMode === 'mot' ? 'bg-yellow-400 text-slate-950' : 'bg-slate-900 text-slate-300'}`}>Mot</button>
-                <button onClick={() => setReaderMode('phrase')} className={`rounded-xl px-3 py-2 text-sm font-black ${readerMode === 'phrase' ? 'bg-yellow-400 text-slate-950' : 'bg-slate-900 text-slate-300'}`}>Phrase</button>
-              </div>
-              <label className="mt-3 block text-xs font-bold text-yellow-100">Vitesse de lecture : {readerRate.toFixed(2)}x</label>
-              <input type="range" min="0.55" max="1.2" step="0.05" value={readerRate} onChange={(e) => setReaderRate(Number(e.target.value))} className="w-full accent-yellow-400" />
-              <div className="mt-3 flex gap-2">
-                <button onClick={() => speak()} className="flex-1 rounded-xl bg-yellow-400 px-3 py-2 text-sm font-black text-slate-950 hover:bg-yellow-300"><Volume2 className="inline h-4 w-4" /> Lire</button>
-                <button onClick={stopSpeaking} className="rounded-xl bg-slate-900 px-3 py-2 text-sm font-black text-slate-200 hover:bg-slate-800"><VolumeX className="inline h-4 w-4" /></button>
-              </div>
-              <p className="mt-2 rounded-xl bg-slate-950/70 p-2 text-xs leading-relaxed text-slate-200">{readerText || 'Choisissez l’outil Lecture puis cliquez un mot, une ligne, ou entourez une zone du PDF.'}</p>
-              {isSpeaking && <p className="mt-2 text-xs font-bold text-yellow-200">Lecture en cours…</p>}
-            </div>
-            <button onClick={() => setShowGrid((v) => !v)} className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-white/10 bg-slate-900 px-4 py-3 font-bold hover:bg-slate-800">
-              <Grid3X3 className="h-5 w-5" /> {showGrid ? 'Masquer' : 'Afficher'} la grille
-            </button>
-          </div>
+        <NavMenu id="draw" label="Tracer" icon={PenLine} active={drawTools.includes(tool)} openMenu={openMenu} setOpenMenu={setOpenMenu} wide>
+          {drawTools.map(toolItem)}
+        </NavMenu>
 
-          <div className="rounded-3xl border border-white/10 bg-white/[0.06] p-4 shadow-2xl shadow-black/20 backdrop-blur">
-            <h2 className="mb-3 font-black text-white">Actions</h2>
-            <div className="grid grid-cols-2 gap-2">
-              <button onClick={() => setShapes((s) => s.slice(0, -1))} className="rounded-2xl bg-slate-800 px-3 py-3 font-bold hover:bg-slate-700"><RotateCcw className="mx-auto mb-1 h-5 w-5" />Annuler</button>
-              <button onClick={() => { setShapes([]); setSelectedId(null) }} className="rounded-2xl bg-red-500/90 px-3 py-3 font-bold hover:bg-red-500"><Trash2 className="mx-auto mb-1 h-5 w-5" />Effacer</button>
-              <button onClick={exportImage} className="rounded-2xl bg-indigo-500 px-3 py-3 font-bold hover:bg-indigo-400"><Download className="mx-auto mb-1 h-5 w-5" />PNG</button>
-              <button onClick={printPdf} className="rounded-2xl bg-emerald-500 px-3 py-3 font-bold hover:bg-emerald-400"><Save className="mx-auto mb-1 h-5 w-5" />PDF</button>
-            </div>
-          </div>
-        </aside>
-
-        <div className="min-w-0 rounded-3xl border border-white/10 bg-slate-900/70 p-3 shadow-2xl shadow-black/30">
-          <div className="mb-3 flex flex-col gap-3 rounded-2xl border border-white/10 bg-slate-950/80 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <p className="font-bold text-white">{message}</p>
-              <p className="text-sm text-slate-400">Outil actif : <span className="text-blue-300">{tools.find((t) => t.id === tool)?.name}</span> · Objets : {shapes.length}</p>
-              {tool === 'reader' && <p className="mt-1 text-sm font-semibold text-yellow-200">Lecture dyslexie : cliquez un mot, ou glissez autour d'une phrase/zone, puis l'application lit à voix haute.</p>}
-              {tool === 'line' && <p className="mt-1 text-sm font-semibold text-slate-200">Droite : glissez pour définir sa direction, elle sera prolongée sur toute la page.</p>}
-              {tool === 'segment' && <p className="mt-1 text-sm font-semibold text-slate-200">Segment : cliquez sur le premier point, glissez jusqu'au deuxième point pour tracer un segment mesuré.</p>}
-              {tool === 'midpoint' && <p className="mt-1 text-sm font-semibold text-slate-200">Milieu : cliquez sur un segment existant pour marquer automatiquement son milieu.</p>}
-              {tool === 'parallel' && <p className="mt-1 text-sm font-semibold text-emerald-200">Parallèle : 1) cliquez une droite de base, 2) cliquez le point par lequel la parallèle doit passer.</p>}
-              {tool === 'perpendicular' && <p className="mt-1 text-sm font-semibold text-red-200">Perpendiculaire : 1) cliquez une droite de base, 2) cliquez le point par lequel la perpendiculaire doit passer.</p>}
-              {tool === 'compass' && <p className="mt-1 text-sm font-semibold text-blue-200">Pointe sèche = premier clic. Mine = déplacement. Ouverture actuelle : {compassOpeningCm.toFixed(1)} cm.{compassMode === 'arc' && ' Ensuite, glissez le crayon bleu pour tracer un arc ; le rond vert tourne sans tracer.'}</p>}
-              {tool === 'ruler' && <p className="mt-1 text-sm font-semibold text-amber-200">Latte : glissez la latte pour la déplacer, ou glissez sur la page pour tracer un segment mesuré. Pour tracer le long de la latte, choisissez Segment ou Droite.</p>}
-              {tool === 'setSquare' && <p className="mt-1 text-sm font-semibold text-sky-200">Équerre : glissez-la pour la déplacer, rond bleu (ou ←/→) pour la tourner, croix rouge pour la fermer. Pour tracer le long de l'équerre, choisissez Segment ou Droite. Glisser sur la page construit un triangle rectangle.</p>}
-              {tool === 'protractor' && <p className="mt-1 text-sm font-semibold text-purple-200">Rapporteur : glissez-le pour le déplacer, rond bleu (ou ←/→) pour le tourner, croix rouge pour le fermer. Cliquez sur la page pour poser le centre sur le sommet, puis réglez l'angle avec le rond orange.</p>}
-              {tool === 'polygon' && <p className="mt-1 text-sm font-semibold text-indigo-200">Polygone : cliquez pour ajouter des points. Cliquez sur le premier point (ou un point existant) pour fermer le polygone.</p>}
-              {tool === 'text' && <p className="mt-1 text-sm font-semibold text-blue-200">Texte : cliquez sur la page pour choisir la position, tapez le texte dans la fenêtre qui s'ouvre, puis validez.</p>}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button onClick={() => speak()} className="rounded-xl bg-yellow-500 px-3 py-2 font-bold text-slate-950 hover:bg-yellow-400"><Volume2 className="inline h-5 w-5" /> Lire</button>
-              <button onClick={stopSpeaking} className="rounded-xl bg-slate-800 p-2 hover:bg-slate-700" title="Arrêter la lecture"><VolumeX className="h-5 w-5" /></button>
-              <button disabled={!doc || page <= 1} onClick={() => changePage(page - 1)} className="rounded-xl bg-slate-800 px-3 py-2 font-bold disabled:cursor-not-allowed disabled:opacity-40">Page -</button>
-              <span className="rounded-xl border border-white/10 px-3 py-2 text-sm font-bold">{page}/{pages}</span>
-              <button disabled={!doc || page >= pages} onClick={() => changePage(page + 1)} className="rounded-xl bg-slate-800 px-3 py-2 font-bold disabled:cursor-not-allowed disabled:opacity-40">Page +</button>
-              <button onClick={() => setZoom((z) => Math.max(0.35, z - 0.1))} className="rounded-xl bg-slate-800 p-2"><ZoomOut className="h-5 w-5" /></button>
-              <button onClick={() => setZoom((z) => Math.min(1.5, z + 0.1))} className="rounded-xl bg-slate-800 p-2"><ZoomIn className="h-5 w-5" /></button>
-            </div>
-          </div>
-
-          {instruments.protractor && (
-            <div className="sticky top-0 z-20 mb-3 flex flex-wrap items-center gap-2 rounded-2xl bg-slate-100 p-2 text-sm font-bold text-slate-800 shadow-lg" data-bar="angle">
-              <label className="flex items-center gap-1 text-amber-800">
-                Angle :
-                <input type="number" min={0} max={180} value={protractorAngle} onChange={(e) => setProtractorAngle(Math.max(0, Math.min(180, Math.round(Number(e.target.value)) || 0)))} className="w-16 rounded-lg border border-slate-400 bg-white px-2 py-1" />°
-              </label>
-              <button onClick={() => { setZeroSide(zeroSide === 'right' ? 'left' : 'right'); setProtractorAngle(180 - protractorAngle) }} className="rounded-lg border border-slate-400 bg-white px-3 py-1.5 hover:bg-slate-200">{zeroSide === 'right' ? '0° à droite (rouge)' : '0° à gauche (noir)'}</button>
-              {([['all', "Tracer l'angle"], ['ray', 'Tracer ce rayon'], ['mark', "Marquer l'angle"], ['text', 'Angle + texte']] as const).map(([what, name]) => (
-                <button key={what} onClick={() => traceAngle(what)} className={`rounded-lg border px-3 py-1.5 ${what === 'all' ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-500' : 'border-slate-400 bg-white hover:bg-slate-200'}`}>{name}</button>
-              ))}
-            </div>
+        <NavMenu id="instruments" label="Instruments" icon={Ruler} active={instrumentTools.includes(tool)} openMenu={openMenu} setOpenMenu={setOpenMenu} wide>
+          {instrumentTools.map(toolItem)}
+          {anyInstrument && (
+            <MenuButton icon={Trash2} onClick={() => { (['ruler', 'setSquare', 'protractor'] as const).forEach((k) => instruments[k] && hideInstrument(k)); setOpenMenu(null) }}>
+              Ranger les instruments
+            </MenuButton>
           )}
-          <div ref={scrollRef} className="max-h-[78vh] overflow-auto rounded-2xl bg-slate-800 p-4">
-            <div className="relative mx-auto origin-top rounded bg-white shadow-2xl" style={{ width: stage.width * zoom, height: stage.height * zoom }}>
-              <canvas
-                ref={canvasRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
-                onPointerLeave={handlePointerUp}
-                className="block h-full w-full touch-none cursor-crosshair rounded"
-                style={{ width: stage.width * zoom, height: stage.height * zoom }}
-              />
-              <Instruments
-                instruments={instruments}
-                stage={stage}
-                pxPerCm={pxPerCm}
-                zoom={zoom}
-                bodyDraggable={tool === 'select' || tool === 'ruler' || tool === 'setSquare' || tool === 'protractor'}
-                onChange={(kind, state) => setInstruments((items) => {
-                  const old = items[kind]
-                  if (!old) return items
-                  const moved = old.x !== state.x || old.y !== state.y
-                  return { ...items, [kind]: kind === 'protractor' && moved ? { ...state, ...snap(state) } : state }
-                })}
-                onClose={hideInstrument}
-                rayDeg={rayDeg}
-                onRay={(deg) => setProtractorAngle(zeroSide === 'right' ? deg : 180 - deg)}
-              />
-              {tool === 'compass' && compassMode === 'arc' && compass && (
-                <Compass
-                  compass={compass}
-                  r={compassOpeningCm * pxPerCm}
-                  stage={stage}
-                  zoom={zoom}
-                  color={color}
-                  onMove={(p) => { const c = snap({ x: Math.min(stage.width, Math.max(0, p.x)), y: Math.min(stage.height, Math.max(0, p.y)) }); setCompass({ ...compass, x: c.x, y: c.y }) }}
-                  onTurn={(rot) => setCompass((c) => c && { ...c, rot })}
-                  onTrace={traceArc}
-                  onClose={() => setCompass(null)}
-                />
-              )}
+        </NavMenu>
+
+        <NavMenu id="style" label="Couleur" icon={Grid3X3} openMenu={openMenu} setOpenMenu={setOpenMenu} swatch={color}>
+          <div className="px-3 py-2">
+            <p className="mb-2 text-sm font-bold text-slate-700">Couleur</p>
+            <div className="flex flex-wrap gap-2">
+              {colors.map((c) => <button key={c} onClick={() => setColor(c)} className={`h-9 w-9 rounded-full border-4 ${color === c ? 'border-blue-300' : 'border-white'} shadow`} style={{ background: c }} aria-label={`Couleur ${c}`} />)}
             </div>
+            <label className="mt-4 block text-sm font-bold text-slate-700">Épaisseur du trait : {strokeWidth}</label>
+            <input type="range" min="1" max="9" value={strokeWidth} onChange={(e) => setStrokeWidth(Number(e.target.value))} className="mt-1 w-full accent-blue-600" />
+            <label className="mt-3 block text-sm font-bold text-slate-700">Échelle : {pxPerCm} px = 1 cm</label>
+            <input type="range" min="20" max="70" value={pxPerCm} onChange={(e) => setPxPerCm(Number(e.target.value))} className="mt-1 w-full accent-blue-600" />
+            <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
+              <input type="checkbox" checked={showGrid} onChange={() => setShowGrid((v) => !v)} className="h-4 w-4 accent-blue-600" /> Afficher le quadrillage
+            </label>
           </div>
+        </NavMenu>
+
+        <NavMenu id="reader" label="Lecture" icon={Volume2} active={tool === 'reader'} openMenu={openMenu} setOpenMenu={setOpenMenu} wide>
+          {toolItem('reader')}
+          <div className="px-3 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button onClick={() => setReaderMode('mot')} className={`rounded-xl px-2.5 py-2 text-sm font-bold ${readerMode === 'mot' ? 'bg-yellow-400 text-slate-950' : 'bg-slate-100 text-slate-700'}`}>Mot par mot</button>
+              <button onClick={() => setReaderMode('phrase')} className={`rounded-xl px-2.5 py-2 text-sm font-bold ${readerMode === 'phrase' ? 'bg-yellow-400 text-slate-950' : 'bg-slate-100 text-slate-700'}`}>Phrase</button>
+            </div>
+            <label className="mt-3 block text-sm font-bold text-slate-700">Vitesse : {readerRate.toFixed(2)}x</label>
+            <input type="range" min="0.55" max="1.2" step="0.05" value={readerRate} onChange={(e) => setReaderRate(Number(e.target.value))} className="w-full accent-yellow-500" />
+            <p className="mt-2 rounded-xl bg-slate-100 p-2 text-xs text-slate-600">{readerText || 'Choisissez « Lecture », puis cliquez un mot du PDF.'}</p>
+          </div>
+        </NavMenu>
+
+        <span className="mx-1 hidden h-7 w-px bg-white/20 sm:block" />
+        {(['select', 'eraser'] as const).map((id) => {
+          const item = tools.find((t) => t.id === id)!
+          const Icon = item.icon
+          return (
+            <button key={id} onClick={() => pick(id)} title={item.hint} aria-pressed={tool === id}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-bold transition ${tool === id ? 'bg-blue-600 text-white' : 'hover:bg-white/10'}`}>
+              <Icon className="h-5 w-5" /> {item.name}
+            </button>
+          )
+        })}
+        <button onClick={() => setShapes((s) => s.slice(0, -1))} title="Annuler le dernier tracé" className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-bold hover:bg-white/10"><RotateCcw className="h-5 w-5" /> Annuler</button>
+        <button onClick={() => { if (shapes.length && window.confirm('Effacer tous les tracés de cette page ?')) { setShapes([]); setSelectedId(null) } }} title="Effacer tous les tracés" className="inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-bold text-red-300 hover:bg-red-500/20"><Trash2 className="h-5 w-5" /> Tout effacer</button>
+
+        <div className="ml-auto flex items-center gap-1">
+          {doc && pages > 1 && (
+            <>
+              <button disabled={page <= 1} onClick={() => changePage(page - 1)} className="rounded-xl px-2 py-2 font-bold hover:bg-white/10 disabled:opacity-30" aria-label="Page précédente">‹</button>
+              <span className="text-sm font-bold">Page {page}/{pages}</span>
+              <button disabled={page >= pages} onClick={() => changePage(page + 1)} className="rounded-xl px-2 py-2 font-bold hover:bg-white/10 disabled:opacity-30" aria-label="Page suivante">›</button>
+            </>
+          )}
+          <button onClick={() => setZoom((z) => Math.max(0.35, +(z - 0.1).toFixed(2)))} className="rounded-xl p-2 hover:bg-white/10" aria-label="Zoom arrière"><ZoomOut className="h-5 w-5" /></button>
+          <button onClick={fitWidth} className="rounded-xl px-2 py-1 text-sm font-bold hover:bg-white/10" title="Ajuster la page à la largeur de l'écran">{Math.round(zoom * 100)} %</button>
+          <button onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.1).toFixed(2)))} className="rounded-xl p-2 hover:bg-white/10" aria-label="Zoom avant"><ZoomIn className="h-5 w-5" /></button>
         </div>
-      </section>
+        <input ref={fileRef} type="file" accept="application/pdf" className="hidden" onChange={(e) => e.target.files?.[0] && openPdf(e.target.files[0])} />
+      </nav>
+
+      <div className="z-30 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-300 bg-white px-3 py-1.5 text-sm shadow-sm">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-600 px-3 py-1 font-bold text-white"><ToolIcon className="h-4 w-4" /> {currentTool?.name}</span>
+        <span className="text-slate-700">{toolHelp[tool]}</span>
+        {tool === 'point' && (
+          <label className="inline-flex cursor-pointer items-center gap-1.5 font-bold text-slate-700">
+            <input type="checkbox" checked={namePoints} onChange={(e) => setNamePoints(e.target.checked)} className="h-4 w-4 accent-blue-600" /> Nommer les points (A, B, C…)
+          </label>
+        )}
+        {tool === 'compass' && (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            {([['arc', 'Arc'], ['circle', 'Cercle']] as const).map(([mode, name]) => (
+              <button key={mode} aria-pressed={compassMode === mode} onClick={() => setCompassMode(mode)} className={`rounded-lg px-3 py-1 font-bold ${compassMode === mode ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>{name}</button>
+            ))}
+            <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">Ouverture
+              <input type="range" min="0.5" max="12" step="0.1" value={compassOpeningCm} onChange={(e) => setCompassOpeningCm(Number(e.target.value))} className="w-28 accent-blue-600" />
+              <span className="w-14">{compassOpeningCm.toFixed(1)} cm</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-bold text-slate-700">
+              <input type="checkbox" checked={useFixedCompass} onChange={() => setUseFixedCompass((v) => !v)} className="h-4 w-4 accent-blue-600" /> Bloquer l'ouverture
+            </label>
+          </span>
+        )}
+        {(tool === 'parallel' || tool === 'perpendicular') && constructionBaseId && (
+          <button onClick={() => { setConstructionBaseId(null); setSelectedId(null); setPreview(null) }} className="rounded-lg bg-slate-100 px-3 py-1 font-bold text-slate-700 hover:bg-slate-200">Choisir une autre droite</button>
+        )}
+        {tool === 'reader' && (
+          <span className="inline-flex items-center gap-1.5">
+            <button onClick={() => speak()} className="rounded-lg bg-yellow-400 px-3 py-1 font-bold text-slate-950 hover:bg-yellow-300"><Volume2 className="inline h-4 w-4" /> Lire</button>
+            <button onClick={stopSpeaking} className="rounded-lg bg-slate-100 px-2 py-1 hover:bg-slate-200" aria-label="Arrêter la lecture"><VolumeX className="h-4 w-4" /></button>
+            {isSpeaking && <span className="font-bold text-yellow-700">Lecture en cours…</span>}
+          </span>
+        )}
+        {instruments.protractor && (
+          <span className="inline-flex flex-wrap items-center gap-1.5 font-bold text-slate-800" data-bar="angle">
+            <label className="inline-flex items-center gap-1 text-amber-800">Angle :
+              <input type="number" min={0} max={180} value={protractorAngle} onChange={(e) => setProtractorAngle(Math.max(0, Math.min(180, Math.round(Number(e.target.value)) || 0)))} className="w-16 rounded-lg border border-slate-300 px-2 py-0.5" />°
+            </label>
+            <button onClick={() => { setZeroSide(zeroSide === 'right' ? 'left' : 'right'); setProtractorAngle(180 - protractorAngle) }} className="rounded-lg border border-slate-300 px-2 py-0.5 hover:bg-slate-100">{zeroSide === 'right' ? '0° à droite' : '0° à gauche'}</button>
+            {([['all', "Tracer l'angle"], ['ray', 'Tracer ce rayon'], ['mark', "Marquer l'angle"], ['text', 'Angle + texte']] as const).map(([what, name]) => (
+              <button key={what} onClick={() => traceAngle(what)} className={`rounded-lg border px-2 py-0.5 ${what === 'all' ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-500' : 'border-slate-300 hover:bg-slate-100'}`}>{name}</button>
+            ))}
+          </span>
+        )}
+        <span className="ml-auto text-xs text-slate-500">{message}</span>
+      </div>
+
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto p-4">
+        <div className="relative mx-auto origin-top rounded bg-white shadow-2xl" style={{ width: stage.width * zoom, height: stage.height * zoom }}>
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+            className="block h-full w-full touch-none cursor-crosshair rounded"
+            style={{ width: stage.width * zoom, height: stage.height * zoom }}
+          />
+          <Instruments
+            instruments={instruments}
+            stage={stage}
+            pxPerCm={pxPerCm}
+            zoom={zoom}
+            bodyDraggable={tool === 'select' || tool === 'ruler' || tool === 'setSquare' || tool === 'protractor'}
+            onChange={(kind, state) => setInstruments((items) => {
+              const old = items[kind]
+              if (!old) return items
+              const moved = old.x !== state.x || old.y !== state.y
+              return { ...items, [kind]: kind === 'protractor' && moved ? { ...state, ...snap(state) } : state }
+            })}
+            onClose={hideInstrument}
+            rayDeg={rayDeg}
+            onRay={(deg) => setProtractorAngle(zeroSide === 'right' ? deg : 180 - deg)}
+          />
+          {tool === 'compass' && compassMode === 'arc' && compass && (
+            <Compass
+              compass={compass}
+              r={compassOpeningCm * pxPerCm}
+              stage={stage}
+              zoom={zoom}
+              color={color}
+              onMove={(p) => { const c = snap({ x: Math.min(stage.width, Math.max(0, p.x)), y: Math.min(stage.height, Math.max(0, p.y)) }); setCompass({ ...compass, x: c.x, y: c.y }) }}
+              onTurn={(rot) => setCompass((c) => c && { ...c, rot })}
+              onTrace={traceArc}
+              onClose={() => setCompass(null)}
+            />
+          )}
+        </div>
+      </div>
 
       {pendingTextPos && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <form
             onSubmit={(e) => { e.preventDefault(); confirmText() }}
-            className="w-full max-w-md rounded-3xl border border-white/10 bg-slate-900 p-5 shadow-2xl"
+            className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl"
           >
-            <h3 className="mb-3 text-lg font-black text-white">Texte à placer</h3>
+            <h3 className="mb-3 text-lg font-black text-slate-900">Texte à placer</h3>
             <input
               ref={textInputRef}
               value={textDraft}
               onChange={(e) => setTextDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Escape') cancelText() }}
-              placeholder="Donnée / construction"
-              className="mb-4 w-full rounded-2xl border border-white/10 bg-slate-950/80 px-4 py-3 text-white placeholder:text-slate-500 focus:border-blue-300 focus:outline-none"
+              placeholder="Ex. AB = 5 cm"
+              className="mb-4 w-full rounded-2xl border border-slate-300 px-4 py-3 text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none"
             />
             <div className="flex justify-end gap-2">
-              <button type="button" onClick={cancelText} className="rounded-2xl bg-slate-800 px-4 py-2 font-bold hover:bg-slate-700">Annuler</button>
-              <button type="submit" className="rounded-2xl bg-blue-500 px-4 py-2 font-bold text-white hover:bg-blue-400">Placer le texte</button>
+              <button type="button" onClick={cancelText} className="rounded-2xl bg-slate-100 px-4 py-2 font-bold text-slate-700 hover:bg-slate-200">Annuler</button>
+              <button type="submit" className="rounded-2xl bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-500">Placer le texte</button>
             </div>
           </form>
         </div>
       )}
-
-      <footer className="mx-auto max-w-7xl px-4 pb-6 text-center text-sm text-slate-500">
-        Astuce : choisissez “PDF” puis “Enregistrer au format PDF” dans la fenêtre d'impression pour récupérer votre feuille construite.
-      </footer>
     </main>
+  )
+}
+
+type MenuIcon = typeof MousePointer2
+
+function NavMenu({ id, label, icon: Icon, openMenu, setOpenMenu, active, wide, swatch, children }: {
+  id: string; label: string; icon: MenuIcon; openMenu: string | null; setOpenMenu: (id: string | null) => void
+  active?: boolean; wide?: boolean; swatch?: string; children: React.ReactNode
+}) {
+  const open = openMenu === id
+  return (
+    <div className="relative">
+      <button aria-haspopup="menu" aria-expanded={open} onClick={() => setOpenMenu(open ? null : id)}
+        className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-2 text-sm font-bold transition ${open ? 'bg-white text-slate-900' : active ? 'bg-blue-600 text-white' : 'hover:bg-white/10'}`}>
+        <Icon className="h-5 w-5" /> {label}
+        {swatch && <span className="h-3.5 w-3.5 rounded-full border border-white/60" style={{ background: swatch }} />}
+        <ChevronDown className={`h-4 w-4 transition ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && (
+        <div role="menu" className={`absolute left-0 top-full mt-1.5 max-h-[80vh] overflow-auto rounded-2xl bg-white p-1.5 text-slate-900 shadow-2xl ring-1 ring-black/10 ${wide ? 'w-80' : 'w-72'}`}>
+          {children}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MenuButton({ icon: Icon, onClick, children }: { icon: MenuIcon; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button role="menuitem" onClick={onClick} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left font-bold text-slate-800 hover:bg-slate-100">
+      <Icon className="h-5 w-5 shrink-0 text-slate-500" /> {children}
+    </button>
   )
 }
 
