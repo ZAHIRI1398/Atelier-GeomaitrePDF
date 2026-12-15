@@ -26,6 +26,7 @@ import {
   ZoomOut,
   Rows3,
   ChevronDown,
+  Palette,
 } from 'lucide-react'
 import * as pdfjsLib from 'pdfjs-dist'
 import Instruments from './Instruments'
@@ -151,23 +152,112 @@ function drawReaderHighlights(ctx: CanvasRenderingContext2D, words: PdfWord[], s
 
 }
 
-function drawGrid(ctx: CanvasRenderingContext2D, width: number, height: number, pxPerCm: number) {
-  ctx.save()
-  ctx.strokeStyle = 'rgba(59,130,246,.13)'
-  ctx.lineWidth = 1
-  for (let x = 0; x <= width; x += pxPerCm) {
-    ctx.beginPath()
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, height)
-    ctx.stroke()
+type GridType = 'none' | 'cm' | 'small' | 'seyes' | 'dots' | 'rhombus' | 'iso'
+
+const gridTypes: Array<{ id: GridType; name: string; hint: string }> = [
+  { id: 'none', name: 'Aucun', hint: 'Feuille blanche' },
+  { id: 'cm', name: 'Carreaux de 1 cm', hint: 'Quadrillage centimétrique' },
+  { id: 'small', name: 'Petits carreaux', hint: 'Carreaux de 5 mm' },
+  { id: 'seyes', name: 'Grands carreaux', hint: 'Seyès : 8 mm, lignes tous les 2 mm' },
+  { id: 'dots', name: 'Points', hint: 'Un point tous les 1 cm' },
+  { id: 'rhombus', name: 'Losanges', hint: 'Losanges de 1 cm de côté (angles de 60°)' },
+  { id: 'iso', name: 'Triangles', hint: 'Triangles équilatéraux de 1 cm de côté' },
+]
+
+// Famille de droites parallèles de direction `angle`, espacées de `gap`,
+// qui passent toutes par des points du réseau (même origine 0,0)
+function drawLineFamily(ctx: CanvasRenderingContext2D, width: number, height: number, angle: number, gap: number) {
+  const dx = Math.cos(angle)
+  const dy = Math.sin(angle)
+  const nx = -dy
+  const ny = dx
+  const proj = [0, width * nx, height * ny, width * nx + height * ny]
+  const lo = Math.floor(Math.min(...proj) / gap)
+  const hi = Math.ceil(Math.max(...proj) / gap)
+  const len = Math.hypot(width, height)
+  ctx.beginPath()
+  for (let k = lo; k <= hi; k++) {
+    const cx = nx * k * gap
+    const cy = ny * k * gap
+    // point de la droite le plus proche du centre de la page, puis ± len
+    const t = (width / 2 - cx) * dx + (height / 2 - cy) * dy
+    const px = cx + dx * t
+    const py = cy + dy * t
+    ctx.moveTo(px - dx * len, py - dy * len)
+    ctx.lineTo(px + dx * len, py + dy * len)
   }
-  for (let y = 0; y <= height; y += pxPerCm) {
+  ctx.stroke()
+}
+
+function drawSquares(ctx: CanvasRenderingContext2D, width: number, height: number, gap: number) {
+  ctx.beginPath()
+  for (let x = 0; x <= width; x += gap) { ctx.moveTo(x, 0); ctx.lineTo(x, height) }
+  for (let y = 0; y <= height; y += gap) { ctx.moveTo(0, y); ctx.lineTo(width, y) }
+  ctx.stroke()
+}
+
+function drawGrid(ctx: CanvasRenderingContext2D, width: number, height: number, pxPerCm: number, type: GridType = 'cm') {
+  if (type === 'none') return
+  ctx.save()
+  ctx.lineWidth = 1
+  ctx.strokeStyle = 'rgba(59,130,246,.16)'
+  if (type === 'cm') {
+    drawSquares(ctx, width, height, pxPerCm)
+  } else if (type === 'small') {
+    drawSquares(ctx, width, height, pxPerCm / 2)
+  } else if (type === 'seyes') {
+    // lignes fines tous les 2 mm, lignes et colonnes marquées tous les 8 mm
+    const fine = pxPerCm * 0.2
+    ctx.strokeStyle = 'rgba(147,112,219,.22)'
     ctx.beginPath()
-    ctx.moveTo(0, y)
-    ctx.lineTo(width, y)
+    for (let y = 0; y <= height; y += fine) { ctx.moveTo(0, y); ctx.lineTo(width, y) }
     ctx.stroke()
+    ctx.strokeStyle = 'rgba(59,130,246,.32)'
+    drawSquares(ctx, width, height, pxPerCm * 0.8)
+  } else if (type === 'dots') {
+    ctx.fillStyle = 'rgba(37,99,235,.45)'
+    for (let x = 0; x <= width; x += pxPerCm) {
+      for (let y = 0; y <= height; y += pxPerCm) {
+        ctx.beginPath()
+        ctx.arc(x, y, 1.8, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    }
+  } else {
+    // réseau de triangles équilatéraux de côté 1 cm : droites espacées de a·√3/2
+    const gap = pxPerCm * Math.sqrt(3) / 2
+    ctx.strokeStyle = 'rgba(59,130,246,.3)'
+    drawLineFamily(ctx, width, height, Math.PI / 3, gap)
+    drawLineFamily(ctx, width, height, -Math.PI / 3, gap)
+    if (type === 'iso') drawLineFamily(ctx, width, height, 0, gap)
   }
   ctx.restore()
+}
+
+function GridPreview({ type }: { type: GridType }) {
+  const lines: string[] = []
+  const dots: Array<[number, number]> = []
+  if (type === 'cm' || type === 'small' || type === 'seyes') {
+    const g = type === 'cm' ? 10 : type === 'small' ? 5 : 8
+    for (let v = 0; v <= 40; v += g) lines.push(`M${v} 0V30`)
+    for (let v = 0; v <= 30; v += g) lines.push(`M0 ${v}H40`)
+    if (type === 'seyes') for (let v = 2; v <= 30; v += 2) if (v % 8) lines.push(`M0 ${v}H40`)
+  } else if (type === 'dots') {
+    for (let x = 5; x <= 40; x += 10) for (let y = 5; y <= 30; y += 10) dots.push([x, y])
+  } else if (type === 'rhombus' || type === 'iso') {
+    const h = 8.66
+    for (let k = -6; k <= 8; k++) {
+      lines.push(`M${k * 10} 30L${k * 10 + 17.32} 0`)
+      lines.push(`M${k * 10} 0L${k * 10 + 17.32} 30`)
+    }
+    if (type === 'iso') for (let y = 0; y <= 30; y += h) lines.push(`M0 ${y}H40`)
+  }
+  return (
+    <svg viewBox="0 0 40 30" className="h-9 w-12 shrink-0 rounded-md border border-slate-300 bg-white" aria-hidden="true">
+      <path d={lines.join('')} stroke={type === 'seyes' ? '#8b7bd8' : '#60a5fa'} strokeWidth="0.8" fill="none" />
+      {dots.map(([x, y]) => <circle key={`${x}-${y}`} cx={x} cy={y} r="1.3" fill="#2563eb" />)}
+    </svg>
+  )
 }
 
 function drawCompassInstrument(ctx: CanvasRenderingContext2D, center: { x: number; y: number }, pencil: { x: number; y: number }, pxPerCm: number) {
@@ -506,7 +596,7 @@ function App() {
   const [instruments, setInstruments] = useState<InstrumentsState>({})
   const scrollRef = useRef<HTMLDivElement>(null)
   const [namePoints, setNamePoints] = useState(false)
-  const [showGrid, setShowGrid] = useState(true)
+  const [gridType, setGridType] = useState<GridType>('cm')
   const [zoom, setZoom] = useState(0.82)
   const [message, setMessage] = useState('Importez un PDF ou commencez sur une feuille blanche A4.')
   const [polygonPoints, setPolygonPoints] = useState<Array<{ x: number; y: number }>>([])
@@ -623,7 +713,7 @@ function App() {
     ctx.fillRect(0, 0, stage.width, stage.height)
 
     const paintAll = () => {
-      if (showGrid) drawGrid(ctx, stage.width, stage.height, pxPerCm)
+      drawGrid(ctx, stage.width, stage.height, pxPerCm, gridType)
       drawReaderHighlights(ctx, pdfWords, selectedWordIds, readerBox)
       shapes.forEach((shape) => drawShape(ctx, shape, shape.id === selectedId))
       if (preview) drawShape(ctx, preview)
@@ -687,7 +777,7 @@ function App() {
         setMessage(`Erreur d'affichage : ${err?.message ?? String(err)}`)
       }
     }
-  }, [bg, color, compassPointer, constructionBaseId, dragStart, pdfWords, polygonPoints, preview, pxPerCm, readerBox, selectedId, selectedWordIds, shapes, showGrid, stage, strokeWidth, tool, toolPointer, zoom])
+  }, [bg, color, compassPointer, constructionBaseId, dragStart, pdfWords, polygonPoints, preview, pxPerCm, readerBox, selectedId, selectedWordIds, shapes, gridType, stage, strokeWidth, tool, toolPointer, zoom])
 
   useEffect(() => {
     redraw()
@@ -1194,7 +1284,7 @@ function App() {
           )}
         </NavMenu>
 
-        <NavMenu id="style" label="Couleur" icon={Grid3X3} openMenu={openMenu} setOpenMenu={setOpenMenu} swatch={color}>
+        <NavMenu id="style" label="Couleur" icon={Palette} openMenu={openMenu} setOpenMenu={setOpenMenu} swatch={color}>
           <div className="px-3 py-2">
             <p className="mb-2 text-sm font-bold text-slate-700">Couleur</p>
             <div className="flex flex-wrap gap-2">
@@ -1204,10 +1294,17 @@ function App() {
             <input type="range" min="1" max="9" value={strokeWidth} onChange={(e) => setStrokeWidth(Number(e.target.value))} className="mt-1 w-full accent-blue-600" />
             <label className="mt-3 block text-sm font-bold text-slate-700">Échelle : {pxPerCm} px = 1 cm</label>
             <input type="range" min="20" max="70" value={pxPerCm} onChange={(e) => setPxPerCm(Number(e.target.value))} className="mt-1 w-full accent-blue-600" />
-            <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-bold text-slate-700">
-              <input type="checkbox" checked={showGrid} onChange={() => setShowGrid((v) => !v)} className="h-4 w-4 accent-blue-600" /> Afficher le quadrillage
-            </label>
           </div>
+        </NavMenu>
+
+        <NavMenu id="grid" label="Quadrillage" icon={Grid3X3} openMenu={openMenu} setOpenMenu={setOpenMenu}>
+          {gridTypes.map((g) => (
+            <button key={g.id} role="menuitemradio" aria-checked={gridType === g.id} onClick={() => { setGridType(g.id); setOpenMenu(null) }}
+              className={`flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition ${gridType === g.id ? 'bg-blue-600 text-white' : 'text-slate-800 hover:bg-slate-100'}`}>
+              <GridPreview type={g.id} />
+              <span><span className="block font-bold">{g.name}</span><span className={`block text-xs ${gridType === g.id ? 'text-blue-100' : 'text-slate-500'}`}>{g.hint}</span></span>
+            </button>
+          ))}
         </NavMenu>
 
         <NavMenu id="reader" label="Lecture" icon={Volume2} active={tool === 'reader'} openMenu={openMenu} setOpenMenu={setOpenMenu} wide>
