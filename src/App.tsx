@@ -397,6 +397,9 @@ function drawRulerInstrument(ctx: CanvasRenderingContext2D, start: { x: number; 
   ctx.restore()
 }
 
+// Rayon des points (sommets, extrémités, centres) : petit pour rester précis
+const POINT_R = 2.5
+
 function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false) {
   ctx.save()
   ctx.lineCap = 'round'
@@ -434,8 +437,11 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false
     ctx.stroke()
     // Draw endpoints
     ctx.beginPath()
-    ctx.arc(shape.x1, shape.y1, 4, 0, Math.PI * 2)
-    if (!shape.ray) ctx.arc(shape.x2, shape.y2, 4, 0, Math.PI * 2)
+    ctx.arc(shape.x1, shape.y1, POINT_R, 0, Math.PI * 2)
+    if (!shape.ray) {
+      ctx.moveTo(shape.x2 + POINT_R, shape.y2)
+      ctx.arc(shape.x2, shape.y2, POINT_R, 0, Math.PI * 2)
+    }
     ctx.fill()
   }
 
@@ -451,7 +457,7 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false
     ctx.stroke()
     ctx.setLineDash([])
     ctx.beginPath()
-    ctx.arc(shape.cx, shape.cy, 4, 0, Math.PI * 2)
+    ctx.arc(shape.cx, shape.cy, POINT_R, 0, Math.PI * 2)
     ctx.fill()
     ctx.font = '600 16px Inter, system-ui'
     ctx.fillText(shape.label, shape.cx + shape.r / 2 + 8, shape.cy - 8)
@@ -507,18 +513,18 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false
     ctx.stroke()
     ctx.beginPath()
     shape.points.forEach((p) => {
-      ctx.moveTo(p.x + 4, p.y)
-      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2)
+      ctx.moveTo(p.x + POINT_R, p.y)
+      ctx.arc(p.x, p.y, POINT_R, 0, Math.PI * 2)
     })
     ctx.fill()
   }
 
   if (shape.type === 'point') {
     ctx.beginPath()
-    ctx.arc(shape.x, shape.y, 5, 0, Math.PI * 2)
+    ctx.arc(shape.x, shape.y, POINT_R, 0, Math.PI * 2)
     ctx.fill()
     ctx.font = '700 20px Inter, system-ui'
-    ctx.fillText(shape.label, shape.x + 10, shape.y - 10)
+    ctx.fillText(shape.label, shape.x + 7, shape.y - 7)
   }
 
   if (shape.type === 'text') {
@@ -741,8 +747,8 @@ function App() {
         ctx.stroke()
         ctx.beginPath()
         polygonPoints.forEach((p) => {
-          ctx.moveTo(p.x + 4, p.y)
-          ctx.arc(p.x, p.y, 4, 0, Math.PI * 2)
+          ctx.moveTo(p.x + POINT_R, p.y)
+          ctx.arc(p.x, p.y, POINT_R, 0, Math.PI * 2)
         })
         ctx.fill()
         ctx.restore()
