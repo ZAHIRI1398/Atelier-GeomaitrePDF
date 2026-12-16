@@ -48,7 +48,7 @@ type Shape =
   | { id: string; type: 'circle'; cx: number; cy: number; r: number; color: string; width: number; label: string }
   | { id: string; type: 'triangle'; x: number; y: number; w: number; h: number; color: string; width: number; label: string }
   | { id: string; type: 'arc'; cx: number; cy: number; r: number; start: number; sweep: number; color: string; width: number; label: string }
-  | { id: string; type: 'polygon'; points: Array<{ x: number; y: number }>; color: string; width: number; label: string }
+  | { id: string; type: 'polygon'; points: Array<{ x: number; y: number }>; color: string; width: number; label: string; fill?: string }
   | { id: string; type: 'point'; x: number; y: number; color: string; label: string }
   | { id: string; type: 'text'; x: number; y: number; color: string; text: string; size: number }
 
@@ -70,7 +70,9 @@ const tools: Array<{ id: Tool; name: string; hint: string; icon: typeof MousePoi
   { id: 'eraser', name: 'Gomme', hint: 'Supprimer un objet', icon: Eraser },
 ]
 
-const colors = ['#0f172a', '#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c']
+const colors = ['#0f172a', '#2563eb', '#dc2626', '#16a34a', '#9333ea', '#ea580c', '#eab308', '#db2777', '#0891b2', '#78350f']
+// Remplissage des polygones : 'auto' = couleur du contour en très pâle, 'none' = vide
+const fillColors = ['#fde047', '#fdba74', '#fca5a5', '#f9a8d4', '#c4b5fd', '#93c5fd', '#67e8f9', '#86efac', '#d6d3d1']
 const PROTRACTOR_CM = 6 // rayon du rapporteur (voir Instruments.tsx)
 const A4 = { width: 840, height: 1188 }
 
@@ -397,6 +399,28 @@ function drawRulerInstrument(ctx: CanvasRenderingContext2D, start: { x: number; 
   ctx.restore()
 }
 
+function ColorPickers({ stroke, onStroke, fill, onFill }: { stroke: string; onStroke: (c: string) => void; fill?: string; onFill?: (f: string) => void }) {
+  const swatch = (active: boolean) => `h-6 w-6 shrink-0 rounded-full border-2 shadow-sm ${active ? 'border-slate-900 ring-2 ring-blue-400' : 'border-white'}`
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+      <span className="inline-flex items-center gap-1" role="group" aria-label="Couleur du contour">
+        <span className="font-bold text-slate-700">Contour</span>
+        {colors.map((c) => <button key={c} onClick={() => onStroke(c)} className={swatch(stroke === c)} style={{ background: c }} aria-label={`Contour ${c}`} aria-pressed={stroke === c} />)}
+      </span>
+      {fill !== undefined && onFill && (
+        <span className="inline-flex items-center gap-1" role="group" aria-label="Couleur de remplissage">
+          <span className="font-bold text-slate-700">Remplissage</span>
+          <button onClick={() => onFill('none')} className={`${swatch(fill === 'none')} bg-white`} title="Sans remplissage" aria-label="Sans remplissage" aria-pressed={fill === 'none'}
+            style={{ backgroundImage: 'linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 55%, transparent 55%)' }} />
+          <button onClick={() => onFill('auto')} className={swatch(fill === 'auto')} title="Comme le contour, très pâle" aria-label="Comme le contour" aria-pressed={fill === 'auto'}
+            style={{ background: stroke, opacity: 0.35 }} />
+          {fillColors.map((c) => <button key={c} onClick={() => onFill(c)} className={swatch(fill === c)} style={{ background: c }} aria-label={`Remplissage ${c}`} aria-pressed={fill === c} />)}
+        </span>
+      )}
+    </span>
+  )
+}
+
 // Rayon des points (sommets, extrémités, centres) : petit pour rester précis
 const POINT_R = 2.5
 
@@ -507,9 +531,14 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false
       ctx.lineTo(shape.points[i].x, shape.points[i].y)
     }
     ctx.closePath()
-    ctx.globalAlpha = 0.14
-    ctx.fill()
-    ctx.globalAlpha = 1
+    if (shape.fill !== 'none') {
+      const custom = shape.fill && shape.fill !== 'auto'
+      ctx.fillStyle = custom ? shape.fill! : shape.color
+      ctx.globalAlpha = custom ? 0.6 : 0.14
+      ctx.fill()
+      ctx.globalAlpha = 1
+      ctx.fillStyle = shape.color
+    }
     ctx.stroke()
     ctx.beginPath()
     shape.points.forEach((p) => {
@@ -534,7 +563,7 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape, selected = false
   ctx.restore()
 }
 
-function hitTest(shape: Shape, x: number, y: number) {
+function hitTest(shape: Shape, x: number, y: number, inside = false) {
   if (shape.type === 'line') return lineDistance(x, y, shape.x1, shape.y1, shape.x2, shape.y2) < 12
   if (shape.type === 'segment') return lineDistance(x, y, shape.x1, shape.y1, shape.x2, shape.y2) < 12
   if (shape.type === 'circle') return Math.abs(distance(x, y, shape.cx, shape.cy) - Math.abs(shape.r)) < 12 || distance(x, y, shape.cx, shape.cy) < 10
@@ -556,6 +585,15 @@ function hitTest(shape: Shape, x: number, y: number) {
       const p1 = shape.points[i]
       const p2 = shape.points[(i + 1) % shape.points.length]
       if (lineDistance(x, y, p1.x, p1.y, p2.x, p2.y) < 12) return true
+    }
+    // Sélection : un clic à l'intérieur d'un polygone rempli le choisit aussi (pas pour la gomme)
+    if (inside && shape.fill !== 'none') {
+      let hit = false
+      for (let i = 0, j = shape.points.length - 1; i < shape.points.length; j = i++) {
+        const a = shape.points[i], b = shape.points[j]
+        if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) hit = !hit
+      }
+      return hit
     }
     return false
   }
@@ -606,6 +644,18 @@ function App() {
   const [zoom, setZoom] = useState(0.82)
   const [message, setMessage] = useState('Importez un PDF ou commencez sur une feuille blanche A4.')
   const [polygonPoints, setPolygonPoints] = useState<Array<{ x: number; y: number }>>([])
+  const [polygonFill, setPolygonFill] = useState('auto')
+  const selectedShape = shapes.find((shape) => shape.id === selectedId) ?? null
+  const recolor = (change: { color?: string; fill?: string }) => {
+    if (!selectedId) return
+    setShapes((items) => items.map((shape) => {
+      if (shape.id !== selectedId) return shape
+      const next = { ...shape } as Shape
+      if (change.color && 'color' in next) next.color = change.color
+      if (change.fill && next.type === 'polygon') next.fill = change.fill
+      return next
+    }))
+  }
   const [pendingTextPos, setPendingTextPos] = useState<{ x: number; y: number } | null>(null)
   const [textDraft, setTextDraft] = useState('')
   const [openMenu, setOpenMenu] = useState<string | null>(null)
@@ -1061,7 +1111,7 @@ function App() {
       if (polygonPoints.length >= 3) {
         const first = polygonPoints[0]
         if (distance(point.x, point.y, first.x, first.y) < snapDistance) {
-          const shape = { id: crypto.randomUUID(), type: 'polygon', points: polygonPoints, color, width: strokeWidth, label: '' } as Shape
+          const shape = { id: crypto.randomUUID(), type: 'polygon', points: polygonPoints, color, width: strokeWidth, label: '', fill: polygonFill } as Shape
           setShapes((items) => [...items, shape])
           setPolygonPoints([])
           setMessage('Polygone tracé.')
@@ -1084,7 +1134,7 @@ function App() {
       return
     }
     if (tool === 'select') {
-      const found = [...shapes].reverse().find((shape) => hitTest(shape, pos.x, pos.y))
+      const found = [...shapes].reverse().find((shape) => hitTest(shape, pos.x, pos.y)) ?? [...shapes].reverse().find((shape) => hitTest(shape, pos.x, pos.y, true))
       setSelectedId(found?.id ?? null)
       if (found) setMoving({ id: found.id, x: pos.x, y: pos.y })
       return
@@ -1362,6 +1412,16 @@ function App() {
           <label className="inline-flex cursor-pointer items-center gap-1.5 font-bold text-slate-700">
             <input type="checkbox" checked={namePoints} onChange={(e) => setNamePoints(e.target.checked)} className="h-4 w-4 accent-blue-600" /> Nommer les points (A, B, C…)
           </label>
+        )}
+        {tool === 'polygon' && (
+          <ColorPickers stroke={color} onStroke={setColor} fill={polygonFill} onFill={setPolygonFill} />
+        )}
+        {tool === 'select' && selectedShape && 'color' in selectedShape && (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span className="font-bold text-slate-500">Recolorier la figure choisie :</span>
+            <ColorPickers stroke={selectedShape.color} onStroke={(c) => recolor({ color: c })}
+              fill={selectedShape.type === 'polygon' ? (selectedShape.fill ?? 'auto') : undefined} onFill={(f) => recolor({ fill: f })} />
+          </span>
         )}
         {tool === 'compass' && (
           <span className="inline-flex flex-wrap items-center gap-2">
